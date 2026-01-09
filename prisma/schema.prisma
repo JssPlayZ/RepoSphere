@@ -1,0 +1,195 @@
+// RepoSphere Database Schema
+// Based on approved design in docs/01-database-schema.md
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // URL configured in prisma.config.ts
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+enum SyncStatus {
+  pending
+  syncing
+  synced
+  error
+}
+
+enum ContributorRole {
+  owner
+  admin
+  maintainer
+  contributor
+}
+
+enum EventType {
+  commit_pushed
+  pr_opened
+  pr_merged
+  pr_closed
+  issue_opened
+  issue_closed
+  review_submitted
+  repo_connected
+  repo_synced
+  user_joined
+  collaborator_invited
+  collaborator_joined
+}
+
+enum EventSource {
+  github
+  internal
+}
+
+enum PeriodType {
+  daily
+  weekly
+  monthly
+}
+
+// ============================================
+// MODELS
+// ============================================
+
+/// Authenticated users who connect via GitHub OAuth
+model User {
+  id          String   @id @default(uuid())
+  githubId    String   @unique
+  username    String   @unique
+  email       String?
+  avatarUrl   String?
+  accessToken String // Stored encrypted at DB level
+  tokenScope  String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  repositories        ConnectedRepository[]
+  activityLogs        ActivityLog[]
+  linkedContributions Contributor[]         @relation("LinkedUser")
+
+  @@map("users")
+}
+
+/// Repositories a user has connected for tracking
+model ConnectedRepository {
+  id            String     @id @default(uuid())
+  userId        String
+  githubRepoId  String
+  fullName      String // owner/repo format
+  name          String
+  description   String?
+  isPrivate     Boolean    @default(false)
+  defaultBranch String     @default("main")
+  language      String?
+  starCount     Int        @default(0)
+  forkCount     Int        @default(0)
+  connectedAt   DateTime   @default(now())
+  lastSyncedAt  DateTime?
+  syncStatus    SyncStatus @default(pending)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  // Relations
+  user         User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contributors Contributor[]
+  activityLogs ActivityLog[]
+  snapshots    ContributionSnapshot[]
+
+  @@unique([userId, githubRepoId])
+  @@index([userId])
+  @@index([lastSyncedAt])
+  @@map("connected_repositories")
+}
+
+/// GitHub users who have contributed to connected repositories
+model Contributor {
+  id                  String          @id @default(uuid())
+  repositoryId        String
+  githubUserId        String
+  username            String
+  avatarUrl           String?
+  linkedUserId        String?
+  role                ContributorRole @default(contributor)
+  totalCommits        Int             @default(0)
+  totalPRs            Int             @default(0)
+  totalIssues         Int             @default(0)
+  totalReviews        Int             @default(0)
+  linesAdded          Int             @default(0)
+  linesDeleted        Int             @default(0)
+  firstContributionAt DateTime?
+  lastContributionAt  DateTime?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  // Relations
+  repository   ConnectedRepository    @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  linkedUser   User?                  @relation("LinkedUser", fields: [linkedUserId], references: [id], onDelete: SetNull)
+  activityLogs ActivityLog[]
+  snapshots    ContributionSnapshot[]
+
+  @@unique([repositoryId, githubUserId])
+  @@index([repositoryId])
+  @@index([linkedUserId])
+  @@index([lastContributionAt(sort: Desc)])
+  @@map("contributors")
+}
+
+/// Time-stamped internal event log
+model ActivityLog {
+  id            String      @id @default(uuid())
+  repositoryId  String?
+  userId        String?
+  contributorId String?
+  eventType     EventType
+  eventSource   EventSource
+  payload       Json?
+  githubEventId String?     @unique
+  occurredAt    DateTime
+  createdAt     DateTime    @default(now())
+
+  // Relations
+  repository  ConnectedRepository? @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  user        User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  contributor Contributor?         @relation(fields: [contributorId], references: [id], onDelete: SetNull)
+
+  @@index([repositoryId, occurredAt(sort: Desc)])
+  @@index([userId, occurredAt(sort: Desc)])
+  @@index([eventType, occurredAt(sort: Desc)])
+  @@map("activity_logs")
+}
+
+/// Periodic snapshots for time-series analytics
+model ContributionSnapshot {
+  id               String     @id @default(uuid())
+  repositoryId     String
+  contributorId    String?
+  snapshotDate     DateTime   @db.Date
+  periodType       PeriodType
+  commits          Int        @default(0)
+  prsOpened        Int        @default(0)
+  prsMerged        Int        @default(0)
+  prsClosed        Int        @default(0)
+  issuesOpened     Int        @default(0)
+  issuesClosed     Int        @default(0)
+  reviewsSubmitted Int        @default(0)
+  linesAdded       Int        @default(0)
+  linesDeleted     Int        @default(0)
+  createdAt        DateTime   @default(now())
+
+  // Relations
+  repository  ConnectedRepository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  contributor Contributor?        @relation(fields: [contributorId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, contributorId, snapshotDate, periodType])
+  @@index([repositoryId, snapshotDate(sort: Desc)])
+  @@index([contributorId, snapshotDate(sort: Desc)])
+  @@map("contribution_snapshots")
+}
